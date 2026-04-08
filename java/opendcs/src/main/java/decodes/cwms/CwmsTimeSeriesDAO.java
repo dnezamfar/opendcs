@@ -29,6 +29,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.TimeZone;
@@ -899,6 +900,9 @@ public class CwmsTimeSeriesDAO extends DaoBase implements TimeSeriesDAI
         msecArray.clear();
         valueArray.clear();
         qualArray.clear();
+        // Track which minute each value belongs to so we can deduplicate.
+        // Oracle CWMS rejects batches with multiple values in the same minute (ORA-20998).
+        HashMap<Long, Integer> minuteToIndex = new HashMap<>();
         for(int i=0; i<ts.size(); i++)
         {
             TimedVariable tv = ts.sampleAt(i);
@@ -935,9 +939,27 @@ public class CwmsTimeSeriesDAO extends DaoBase implements TimeSeriesDAI
                 // and offsetting the data.
                 long tvTimeMs = tv.getTime().getTime();
                 double tvValue = tv.getDoubleValue();
-                msecArray.add(tvTimeMs);
-                valueArray.add(tvValue);
-                qualArray.add(qc);
+
+                // Deduplicate by minute: if a value already exists for this
+                // minute, replace it with the later value (last-value-wins).
+                long minuteKey = tvTimeMs / 60_000L;
+                Integer existingIdx = minuteToIndex.get(minuteKey);
+                if (existingIdx != null)
+                {
+                    log.debug("Multiple values in the same minute detected at {}. "
+                            + "Replacing previous value with value at {}.",
+                            new Date(msecArray.get(existingIdx)), new Date(tvTimeMs));
+                    msecArray.set(existingIdx, tvTimeMs);
+                    valueArray.set(existingIdx, tvValue);
+                    qualArray.set(existingIdx, qc);
+                }
+                else
+                {
+                    minuteToIndex.put(minuteKey, msecArray.size());
+                    msecArray.add(tvTimeMs);
+                    valueArray.add(tvValue);
+                    qualArray.add(qc);
+                }
             }
             catch(NoConversionException ex)
             {
